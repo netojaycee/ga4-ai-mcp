@@ -13,6 +13,9 @@ export const metadata: Metadata = { title: "Your account", robots: { index: fals
 
 const MESSAGES: Record<string, string> = {
   disconnected: "Google has been disconnected and your AI client tokens were revoked.",
+  youtube_added: "YouTube channel added.",
+  youtube_default: "Default YouTube channel updated.",
+  youtube_removed: "YouTube channel removed and access revoked at Google.",
   deleted: "Your data was deleted and you have been signed out.",
   signedout: "You have been signed out of this browser.",
 };
@@ -70,7 +73,8 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
 
   const csrf = csrfTokenFor(cookie, env().SESSION_SECRET) ?? "";
   const connected = account.connectionStatus === "active";
-  const youtubeOn = account.scopes.includes(GOOGLE_SCOPE_YOUTUBE) && account.scopes.includes(GOOGLE_SCOPE_YOUTUBE_ANALYTICS);
+  const channels = account.youtube;
+  const youtubeLegacy = account.scopes.includes(GOOGLE_SCOPE_YOUTUBE) && account.scopes.includes(GOOGLE_SCOPE_YOUTUBE_ANALYTICS);
   const planBadge = <span className="badge badge-accent">{account.plan}</span>;
 
   return (
@@ -100,23 +104,60 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
               )
             }
           />
-          {connected && (
-            <Row
-              title="YouTube"
-              detail={
-                youtubeOn
-                  ? "Read-only. To switch channel, reconnect and pick the channel on Google's screen."
-                  : "Let your AI assistant read your YouTube channel's analytics (read-only)."
-              }
-              badge={<span className={youtubeOn ? "badge badge-ok" : "badge"}>{youtubeOn ? "Connected" : "Optional"}</span>}
-              action={
-                <a href={connectStartPath("/account", "youtube")} className={youtubeOn ? "btn" : "btn btn-primary"}>
-                  {youtubeOn ? "Reconnect YouTube" : "Connect YouTube"}
-                </a>
-              }
-            />
-          )}
         </section>
+
+        {connected && (
+          <section aria-labelledby="yt-h" className="card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 id="yt-h" className="text-lg font-semibold">
+                  YouTube channels
+                </h2>
+                <p className="mt-1 text-sm text-muted">
+                  Read-only. Add each channel you want your AI assistant to see; pick which one is the default.
+                </p>
+              </div>
+              <a href="/api/connect/youtube/start" className="btn btn-primary">
+                {channels.length || youtubeLegacy ? "Add another channel" : "Connect YouTube"}
+              </a>
+            </div>
+            {channels.length === 0 && youtubeLegacy && (
+              <p className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-accent">
+                YouTube is connected through your main Google connection. Use &ldquo;Add another channel&rdquo; to manage channels here.
+              </p>
+            )}
+            <ul className="divide-y divide-line">
+              {channels.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{c.channelTitle ?? c.channelId}</span>
+                      {c.isDefault && <span className="badge badge-accent">Default</span>}
+                      {c.status !== "active" && <span className="badge">Needs reconnect</span>}
+                    </div>
+                    <p className="mt-1 break-all text-sm text-muted">{c.channelId} · {c.googleEmail}</p>
+                  </div>
+                  <div className="flex gap-2">
+                    {!c.isDefault && (
+                      <form method="post" action="/api/connect/youtube/manage">
+                        <input type="hidden" name="csrf" value={csrf} />
+                        <input type="hidden" name="op" value="default" />
+                        <input type="hidden" name="id" value={c.id} />
+                        <button type="submit" className="btn">Make default</button>
+                      </form>
+                    )}
+                    <form method="post" action="/api/connect/youtube/manage">
+                      <input type="hidden" name="csrf" value={csrf} />
+                      <input type="hidden" name="op" value="remove" />
+                      <input type="hidden" name="id" value={c.id} />
+                      <button type="submit" className="btn btn-danger">Remove</button>
+                    </form>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         <section aria-labelledby="plan-h" className="card">
           <h2 id="plan-h" className="text-lg font-semibold">

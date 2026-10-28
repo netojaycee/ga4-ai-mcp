@@ -28,6 +28,7 @@ const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 
 export interface GoogleTokens {
+  accessToken?: string;
   refreshToken?: string;
   idToken: string;
   /** Space-separated scopes actually granted. */
@@ -42,19 +43,33 @@ export interface GoogleIdentity {
 
 /** Everything the flow needs from Google. Fakeable in tests. */
 export interface GoogleClient {
-  authUrl(p: { redirectUri: string; state: string; codeChallenge: string; extraScopes?: readonly string[] }): string;
+  authUrl(p: {
+    redirectUri: string;
+    state: string;
+    codeChallenge: string;
+    extraScopes?: readonly string[];
+    /** Replaces the default scope list (used when adding a YouTube channel: no GA4/Search Console needed). */
+    onlyScopes?: readonly string[];
+  }): string;
   exchangeCode(p: { code: string; redirectUri: string; codeVerifier: string }): Promise<GoogleTokens>;
   /** Verifies the ID token (audience, issuer, expiry) and returns the identity. Throws if invalid. */
   verifyIdToken(idToken: string): GoogleIdentity;
+  /** The YouTube channel the access token acts as (`mine=true`), or null when the account has no channel. */
+  fetchChannel(accessToken: string): Promise<{ channelId: string; title: string | null } | null>;
   /** Best effort; never throws. */
   revoke(token: string): Promise<boolean>;
 }
 
 const tokenResponse = z.object({
+  access_token: z.string().min(1).optional(),
   id_token: z.string().min(1),
   refresh_token: z.string().min(1).optional(),
   scope: z.string().default(""),
 });
+
+const channelLookup = z
+  .object({ items: z.array(z.object({ id: z.string().min(1), snippet: z.object({ title: z.string().optional() }).loose().optional() }).loose()).default([]) })
+  .loose();
 
 const idClaims = z.object({
   iss: z.string(),
@@ -102,13 +117,13 @@ export function parseIdToken(idToken: string, clientId: string, nowSeconds: numb
 export function createGoogleClient(cfg: { clientId: string; clientSecret: string; now?: () => number }): GoogleClient {
   const now = cfg.now ?? (() => Date.now());
   return {
-    authUrl({ redirectUri, state, codeChallenge, extraScopes = [] }) {
+    authUrl({ redirectUri, state, codeChallenge, extraScopes = [], onlyScopes }) {
       const u = new URL(AUTH_URL);
       u.search = new URLSearchParams({
         client_id: cfg.clientId,
         redirect_uri: redirectUri,
         response_type: "code",
-        scope: [...REQUESTED_SCOPES, ...extraScopes].join(" "),
+        scope: (onlyScopes ?? [...REQUESTED_SCOPES, ...extraScopes]).join(" "),
         state,
         code_challenge: codeChallenge,
         code_challenge_method: "S256",
@@ -135,9 +150,24 @@ export function createGoogleClient(cfg: { clientId: string; clientSecret: string
       if (!res.ok) throw new Error(`Google token exchange failed (HTTP ${res.status})`);
       const parsed = tokenResponse.safeParse(await res.json());
       if (!parsed.success) throw new Error("Google token response was not in the expected shape");
-      return { idToken: parsed.data.id_token, refreshToken: parsed.data.refresh_token, scope: parsed.data.scope };
+      return {
+        accessToken: parsed.data.access_token,
+        idToken: parsed.data.id_token,
+        refreshToken: parsed.data.refresh_token,
+        scope: parsed.data.scope,
+      };
     },
     verifyIdToken: (idToken) => parseIdToken(idToken, cfg.clientId, Math.floor(now() / 1000)),
+    async fetchChannel(accessToken) {
+      const res = await fetch("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", {
+        headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) throw new Error(`YouTube channels lookup failed with HTTP ${res.status}`);
+      const parsed = channelLookup.parse(await res.json());
+      const first = parsed.items[0];
+      return first ? { channelId: first.id, title: first.snippet?.title ?? null } : null;
+    },
     async revoke(token) {
       try {
         const res = await fetch(REVOKE_URL, {

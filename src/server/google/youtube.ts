@@ -66,8 +66,14 @@ const orderedMsg = { message: "startDate must not be after endDate", path: ["sta
 
 export const listChannelsInput = z.object({});
 
+const channelIdSchema = z
+  .string()
+  .regex(/^UC[A-Za-z0-9_-]{22}$/, "Use a channel id from yt_list_channels, e.g. 'UC...'")
+  .describe("Which connected channel to read (from yt_list_channels). Omit for the user's default channel");
+
 export const analyticsReportInput = dateRange
   .extend({
+    channelId: channelIdSchema.optional(),
     metrics: z.array(z.enum(YT_METRICS)).min(1).max(9).default(["views", "estimatedMinutesWatched", "subscribersGained"]),
     dimensions: z
       .array(z.enum(YT_DIMENSIONS))
@@ -83,6 +89,7 @@ export type AnalyticsReportInput = z.input<typeof analyticsReportInput>;
 
 export const topVideosInput = dateRange
   .extend({
+    channelId: channelIdSchema.optional(),
     metric: z.enum(["views", "estimatedMinutesWatched", "likes", "comments", "shares", "subscribersGained"]).default("views").describe("Rank videos by this"),
     limit: z.number().int().min(1).max(50).default(YT_DEFAULT_TOP_VIDEOS),
   })

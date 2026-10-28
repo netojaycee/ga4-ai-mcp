@@ -29,6 +29,13 @@ export async function disconnectUser(
   } catch {
     googleRevoked = false;
   }
+  const googleRevokedAll = [googleRevoked];
+  try {
+    for (const enc of await d.repo.getYoutubeTokensEnc(userId)) googleRevokedAll.push(await d.google.revoke(d.decrypt(enc)));
+  } catch {
+    googleRevokedAll.push(false);
+  }
+  googleRevoked = googleRevokedAll.every(Boolean);
   await d.repo.deleteConnection(userId);
   const revokedTokens = await d.repo.revokeOAuthTokens(userId, new Date(d.now()));
   await d.repo.audit({ actor, action, target: userId, meta: { googleRevoked, revokedTokens } });
@@ -106,4 +113,52 @@ export async function handleLogout(req: Request, d: Pick<AccountDeps, "baseUrl" 
     });
   }
   return redirect(`${d.baseUrl}/account?msg=signedout`, [clearSessionCookie()], 303);
+}
+
+/** POST /api/connect/youtube/manage: make a channel the default, or remove it (revokes that channel's token at Google). */
+export async function handleYoutubeManage(req: Request, d: AccountDeps): Promise<Response> {
+  const cookie = req.headers.get("cookie");
+  const user = await getSessionUserFromCookieHeader(cookie, {
+    secret: () => d.sessionSecret,
+    now: d.now,
+    userExists: async (id) => (await d.repo.getAccount(id)) !== null,
+    ...d.session,
+  });
+  if (!user) return redirect(`${d.baseUrl}/account`, [], 303);
+
+  let form: FormData | null = null;
+  try {
+    form = await req.formData();
+  } catch {
+    form = null;
+  }
+  const token = String(form?.get("csrf") ?? "") || null;
+  if (!originOk(req, d.baseUrl) || !verifyCsrf(cookie, token, d.sessionSecret)) {
+    return htmlPage({
+      title: "Request could not be verified",
+      status: 403,
+      bodyHtml: '<p>The security check for this request failed. Go back to your <a href="/account">account page</a>, reload it and try again.</p>',
+    });
+  }
+  const op = String(form?.get("op") ?? "");
+  const id = String(form?.get("id") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id) || (op !== "default" && op !== "remove")) {
+    return redirect(`${d.baseUrl}/account`, [], 303);
+  }
+  if (op === "default") {
+    const ok = await d.repo.setDefaultYoutube(user.userId, id);
+    if (ok) await d.repo.audit({ actor: `user:${user.userId}`, action: "youtube.default", target: user.userId });
+    return redirect(`${d.baseUrl}/account?msg=youtube_default`, [], 303);
+  }
+  const enc = await d.repo.removeYoutubeConnection(user.userId, id);
+  if (enc) {
+    let revoked = false;
+    try {
+      revoked = await d.google.revoke(d.decrypt(enc));
+    } catch {
+      revoked = false;
+    }
+    await d.repo.audit({ actor: `user:${user.userId}`, action: "youtube.remove", target: user.userId, meta: { googleRevoked: revoked } });
+  }
+  return redirect(`${d.baseUrl}/account?msg=youtube_removed`, [], 303);
 }

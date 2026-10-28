@@ -1,5 +1,5 @@
 import { DEFAULT_PLAN_FOR_NEW_USERS, type Plan } from "@/config/plans";
-import { createSessionCookie } from "@/server/auth/session";
+import { createSessionCookie, getSessionUserFromCookieHeader } from "@/server/auth/session";
 import { pkceS256, randomToken, safeEqual, sha256Hex } from "@/server/security/hash";
 import { escapeHtml, htmlPage, redirect } from "./html";
 import {
@@ -7,6 +7,7 @@ import {
   GOOGLE_SCOPE_YOUTUBE,
   GOOGLE_SCOPE_YOUTUBE_ANALYTICS,
   missingScopes,
+  SCOPE_PACKS,
   packScopes,
   parsePacks,
   type GoogleClient,
@@ -43,6 +44,8 @@ interface StatePayload {
   returnTo: string;
   /** Optional scope packs this sign-in asked for (e.g. "youtube"). */
   add?: ScopePack[];
+  /** "youtube_channel": attach one more YouTube channel to the signed-in user without touching the session. */
+  mode?: "youtube_channel";
   exp: number;
 }
 
@@ -67,6 +70,31 @@ export function handleStart(req: Request, d: ConnectDeps): Response {
     extraScopes: packScopes(add),
   });
   return redirect(url, [cookie]);
+}
+
+/** GET /api/connect/youtube/start: needs a signed-in user; sends them to Google to pick a channel. */
+export async function handleYoutubeStart(req: Request, d: ConnectDeps): Promise<Response> {
+  const user = await sessionUser(req, d);
+  if (!user) return redirect(`${d.baseUrl}/api/connect/google/start?return_to=${encodeURIComponent("/account")}`);
+  const state = randomToken(24);
+  const verifier = randomToken(48);
+  const exp = Math.floor(d.now() / 1000) + STATE_TTL_SECONDS;
+  const payload = { typ: "oauth_state", state, verifier, returnTo: "/account", add: ["youtube"], mode: "youtube_channel", exp } satisfies StatePayload;
+  const url = d.google.authUrl({
+    redirectUri: `${d.baseUrl}${CALLBACK_PATH}`,
+    state,
+    codeChallenge: pkceS256(verifier),
+    onlyScopes: ["openid", "email", ...SCOPE_PACKS.youtube],
+  });
+  return redirect(url, [stateCookie(signPayload(payload, d.sessionSecret), STATE_TTL_SECONDS, d)]);
+}
+
+function sessionUser(req: Request, d: ConnectDeps) {
+  return getSessionUserFromCookieHeader(req.headers.get("cookie"), {
+    secret: () => d.sessionSecret,
+    now: d.now,
+    userExists: async (id) => (await d.repo.getAccount(id)) !== null,
+  });
 }
 
 export async function handleCallback(req: Request, d: ConnectDeps): Promise<Response> {
@@ -121,6 +149,8 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
     }
     return fail("Google sign-in failed", "<p>We could not complete the sign-in with Google. Please try again.</p>", 502, returnTo);
   }
+
+  if (saved.mode === "youtube_channel") return finishYoutubeChannel(req, d, { tokens, identity, returnTo, fail, clearState });
 
   const missing = missingScopes(tokens.scope, packScopes(parsePacks(saved.add ?? [])));
   if (missing.length > 0) {
@@ -183,4 +213,67 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
 
   const session = createSessionCookie({ userId: user.id, email: user.email }, { secret: () => d.sessionSecret, now: d.now });
   return redirect(`${d.baseUrl}${returnTo}`, [session, clearState]);
+}
+
+async function finishYoutubeChannel(
+  req: Request,
+  d: ConnectDeps,
+  c: {
+    tokens: { accessToken?: string; refreshToken?: string; scope: string };
+    identity: { email: string };
+    returnTo: string;
+    fail: (title: string, body: string, status?: number, returnTo?: string) => Response;
+    clearState: string;
+  },
+): Promise<Response> {
+  const user = await sessionUser(req, d);
+  if (!user) {
+    return c.fail("Sign in first", "<p>Your session ended while you were on Google. Sign in again, then add the channel.</p>", 401, "/account");
+  }
+  const granted = new Set(c.tokens.scope.split(/\s+/).filter(Boolean));
+  const missing = SCOPE_PACKS.youtube.filter((s) => !granted.has(s));
+  if (missing.length > 0) {
+    return c.fail(
+      "Permissions missing",
+      "<p>Google did not grant the YouTube access we need. On the Google screen, leave all of the requested checkboxes ticked, then try again.</p>",
+      400,
+      "/account",
+    );
+  }
+  if (!c.tokens.refreshToken || !c.tokens.accessToken) {
+    return c.fail(
+      "Google did not allow offline access",
+      "<p>Google did not give us what we need to keep reading this channel between sessions. Please try again and approve all of the requested access.</p>",
+      400,
+      "/account",
+    );
+  }
+  let channel;
+  try {
+    channel = await d.google.fetchChannel(c.tokens.accessToken);
+  } catch {
+    return c.fail("Could not read the channel", "<p>We could not read your YouTube channel from Google. Please try again in a moment.</p>", 502, "/account");
+  }
+  if (!channel) {
+    return c.fail(
+      "No YouTube channel found",
+      "<p>The Google account or channel you picked has no YouTube channel. Pick the account and channel you want to share, then try again.</p>",
+      400,
+      "/account",
+    );
+  }
+  const now = new Date(d.now());
+  const enc = d.encrypt(c.tokens.refreshToken);
+  await d.repo.upsertYoutubeConnection({
+    userId: user.userId,
+    channelId: channel.channelId,
+    channelTitle: channel.title,
+    googleEmail: c.identity.email,
+    refreshTokenEnc: enc.payload,
+    encKeyVersion: enc.keyVersion,
+    scopes: c.tokens.scope.split(/\s+/).filter(Boolean),
+    now,
+  });
+  await d.repo.audit({ actor: `user:${user.userId}`, action: "youtube.connect", target: user.userId, meta: { channelId: channel.channelId } });
+  return redirect(`${d.baseUrl}/account?msg=youtube_added`, [c.clearState]);
 }

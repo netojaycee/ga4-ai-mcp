@@ -1,6 +1,13 @@
 import { createGoogleClient, parseIdToken, REQUIRED_SCOPES, type GoogleClient, type GoogleTokens } from "@/server/connect/google";
 import type { ConnectDeps } from "@/server/connect/flow";
-import type { AccountView, ConnectRepository, UpsertConnectionInput, UpsertUserInput } from "@/server/connect/repository";
+import type {
+  AccountView,
+  ConnectRepository,
+  UpsertConnectionInput,
+  UpsertUserInput,
+  UpsertYoutubeInput,
+  YoutubeConnectionView,
+} from "@/server/connect/repository";
 
 export const SECRET = "s".repeat(40);
 export const CLIENT_ID = "client-id.apps.googleusercontent.com";
@@ -45,13 +52,41 @@ export class FakeRepo implements ConnectRepository {
     const u = this.users.get(userId);
     if (!u) return null;
     const c = this.connections.get(userId);
-    return { userId, email: u.email, plan: u.plan as AccountView["plan"], trialEndsAt: u.trialEndsAt, googleEmail: c?.googleEmail ?? null, connectionStatus: c ? "active" : null, scopes: c?.scopes ?? [] };
+    return { userId, email: u.email, plan: u.plan as AccountView["plan"], trialEndsAt: u.trialEndsAt, googleEmail: c?.googleEmail ?? null, connectionStatus: c ? "active" : null, scopes: c?.scopes ?? [], youtube: await this.listYoutubeConnections(userId) };
+  }
+  youtube: (UpsertYoutubeInput & { id: string; isDefault: boolean })[] = [];
+  private ytn = 0;
+  async upsertYoutubeConnection(i: UpsertYoutubeInput) {
+    const existing = this.youtube.find((y) => y.userId === i.userId && y.channelId === i.channelId);
+    if (existing) return void Object.assign(existing, i);
+    const isDefault = !this.youtube.some((y) => y.userId === i.userId && y.isDefault);
+    this.youtube.push({ ...i, id: `00000000-0000-4000-8000-${String(++this.ytn).padStart(12, "0")}`, isDefault });
+  }
+  async listYoutubeConnections(userId: string): Promise<YoutubeConnectionView[]> {
+    return this.youtube.filter((y) => y.userId === userId).map((y) => ({ id: y.id, channelId: y.channelId, channelTitle: y.channelTitle, googleEmail: y.googleEmail, status: "active", isDefault: y.isDefault }));
+  }
+  async setDefaultYoutube(userId: string, id: string) {
+    if (!this.youtube.some((y) => y.userId === userId && y.id === id)) return false;
+    for (const y of this.youtube.filter((y) => y.userId === userId)) y.isDefault = y.id === id;
+    return true;
+  }
+  async removeYoutubeConnection(userId: string, id: string) {
+    const i = this.youtube.findIndex((y) => y.userId === userId && y.id === id);
+    if (i < 0) return null;
+    const [gone] = this.youtube.splice(i, 1);
+    const next = this.youtube.find((y) => y.userId === userId);
+    if (gone.isDefault && next) next.isDefault = true;
+    return gone.refreshTokenEnc;
+  }
+  async getYoutubeTokensEnc(userId: string) {
+    return this.youtube.filter((y) => y.userId === userId).map((y) => y.refreshTokenEnc);
   }
   async getConnectionTokenEnc(userId: string) {
     return this.connections.get(userId)?.refreshTokenEnc ?? null;
   }
   async deleteConnection(userId: string) {
     this.connections.delete(userId);
+    this.youtube = this.youtube.filter((y) => y.userId !== userId);
   }
   async revokeOAuthTokens(userId: string, now: Date) {
     let n = 0;
@@ -104,6 +139,10 @@ export class FakeGoogle implements GoogleClient {
     scope: ["openid", "email", "profile", ...REQUIRED_SCOPES].join(" "),
   };
   revoked: string[] = [];
+  channel: { channelId: string; title: string | null } | null = { channelId: "UCaaaaaaaaaaaaaaaaaaaaaa", title: "Test Channel" };
+  async fetchChannel() {
+    return this.channel;
+  }
   exchanged: { code: string; redirectUri: string; codeVerifier: string }[] = [];
   private real = createGoogleClient({ clientId: CLIENT_ID, clientSecret: "x", now: () => NOW });
   authUrl = this.real.authUrl;

@@ -55,6 +55,29 @@ export const googleConnections = pgTable(
   (t) => [uniqueIndex("google_connections_user_uq").on(t.userId)],
 );
 
+/** One YouTube channel a user connected. Separate from google_connections so a user can hold several channels. */
+export const youtubeConnections = pgTable(
+  "youtube_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    channelId: text("channel_id").notNull(),
+    channelTitle: text("channel_title"),
+    googleEmail: text("google_email").notNull(),
+    /** AES-256-GCM payload from server/security/crypto.ts. Never the raw token. */
+    refreshTokenEnc: text("refresh_token_enc").notNull(),
+    encKeyVersion: integer("enc_key_version").notNull(),
+    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", { enum: ["active", "revoked", "error"] }).notNull().default("active"),
+    isDefault: boolean("is_default").notNull().default(false),
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    lastRefreshAt: ts("last_refresh_at"),
+  },
+  (t) => [uniqueIndex("youtube_connections_user_channel_uq").on(t.userId, t.channelId), index("youtube_connections_user_idx").on(t.userId)],
+);
+
 export const oauthClients = pgTable("oauth_clients", {
   clientId: text("client_id").primaryKey(),
   clientName: text("client_name"),

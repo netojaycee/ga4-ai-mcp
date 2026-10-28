@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { env } from "@/config/env";
 import { db } from "@/server/db/client";
-import { googleConnections } from "@/server/db/schema";
+import { googleConnections, youtubeConnections } from "@/server/db/schema";
 import { ToolError } from "@/server/errors";
 import { decryptSecret, encryptSecret, needsReencryption, payloadVersion } from "@/server/security/crypto";
 
@@ -65,6 +65,8 @@ export interface AuthDeps {
   codec: SecretCodec;
   cache: AccessTokenCache;
   now: () => number;
+  /** Key for the in-memory access-token cache. Defaults to the user id; other connection kinds pass their own. */
+  cacheKey?: string;
 }
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -133,6 +135,39 @@ export function createDrizzleConnectionStore(): ConnectionStore {
   };
 }
 
+/** Store for one YouTube channel connection (by connection id). `findByUserId`'s argument is ignored on purpose. */
+export function createYoutubeConnectionStore(connectionId: string): ConnectionStore {
+  return {
+    async findByUserId() {
+      const [row] = await db()
+        .select({
+          id: youtubeConnections.id,
+          refreshTokenEnc: youtubeConnections.refreshTokenEnc,
+          status: youtubeConnections.status,
+          scopes: youtubeConnections.scopes,
+        })
+        .from(youtubeConnections)
+        .where(eq(youtubeConnections.id, connectionId))
+        .limit(1);
+      return row;
+    },
+    async markRefreshed(id, update) {
+      await db()
+        .update(youtubeConnections)
+        .set({
+          lastRefreshAt: update.at,
+          ...(update.refreshTokenEnc !== undefined
+            ? { refreshTokenEnc: update.refreshTokenEnc, encKeyVersion: update.encKeyVersion }
+            : {}),
+        })
+        .where(eq(youtubeConnections.id, id));
+    },
+    async markError(id) {
+      await db().update(youtubeConnections).set({ status: "error" }).where(eq(youtubeConnections.id, id));
+    },
+  };
+}
+
 const defaultCodec: SecretCodec = {
   decrypt: decryptSecret,
   encrypt: encryptSecret,
@@ -167,6 +202,7 @@ export async function getGoogleAuth(userId: string, overrides: Partial<AuthDeps>
     now: overrides.now ?? Date.now,
   };
 
+  const cacheKey = overrides.cacheKey ?? userId;
   const conn = await deps.store.findByUserId(userId);
   if (!conn) {
     throw new ToolError(
@@ -187,14 +223,14 @@ export async function getGoogleAuth(userId: string, overrides: Partial<AuthDeps>
   return {
     scopes: conn.scopes ?? [],
     async getAccessToken() {
-      const cached = deps.cache.get(userId);
+      const cached = deps.cache.get(cacheKey);
       if (cached && cached.expiresAt - EXPIRY_SKEW_MS > deps.now()) return cached.token;
 
       let res: TokenResponse;
       try {
         res = await deps.tokens.refresh(refreshToken);
       } catch (e) {
-        deps.cache.delete(userId);
+        deps.cache.delete(cacheKey);
         if (e instanceof InvalidGrantError) {
           await deps.store.markError(conn.id);
           throw reconnect();
@@ -219,7 +255,7 @@ export async function getGoogleAuth(userId: string, overrides: Partial<AuthDeps>
         // Bookkeeping only: a failed write must not fail an otherwise good data request.
       }
 
-      deps.cache.set(userId, { token: res.accessToken, expiresAt: deps.now() + res.expiresInSec * 1000 });
+      deps.cache.set(cacheKey, { token: res.accessToken, expiresAt: deps.now() + res.expiresInSec * 1000 });
       return res.accessToken;
     },
   };

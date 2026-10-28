@@ -1,6 +1,6 @@
 import { eq, isNull, and, or } from "drizzle-orm";
 import { db } from "@/server/db/client";
-import { auditLog, deletedAccounts, googleConnections, oauthTokens, planGrants, users } from "@/server/db/schema";
+import { auditLog, deletedAccounts, googleConnections, oauthTokens, planGrants, users, youtubeConnections } from "@/server/db/schema";
 import type { Plan } from "@/config/plans";
 
 export interface UpsertUserInput {
@@ -22,6 +22,26 @@ export interface UpsertConnectionInput {
   now: Date;
 }
 
+export interface UpsertYoutubeInput {
+  userId: string;
+  channelId: string;
+  channelTitle: string | null;
+  googleEmail: string;
+  refreshTokenEnc: string;
+  encKeyVersion: number;
+  scopes: string[];
+  now: Date;
+}
+
+export interface YoutubeConnectionView {
+  id: string;
+  channelId: string;
+  channelTitle: string | null;
+  googleEmail: string;
+  status: "active" | "revoked" | "error";
+  isDefault: boolean;
+}
+
 export interface AccountView {
   userId: string;
   email: string;
@@ -31,6 +51,7 @@ export interface AccountView {
   connectionStatus: "active" | "revoked" | "error" | null;
   /** Scopes granted on the Google connection (empty when not connected). */
   scopes: string[];
+  youtube: YoutubeConnectionView[];
 }
 
 export interface ConnectRepository {
@@ -38,6 +59,14 @@ export interface ConnectRepository {
   upsertConnection(i: UpsertConnectionInput): Promise<void>;
   getAccount(userId: string): Promise<AccountView | null>;
   getConnectionTokenEnc(userId: string): Promise<string | null>;
+  /** Adds or refreshes one YouTube channel; the user's first channel becomes the default. */
+  upsertYoutubeConnection(i: UpsertYoutubeInput): Promise<void>;
+  listYoutubeConnections(userId: string): Promise<YoutubeConnectionView[]>;
+  /** Returns false when the connection does not belong to the user. */
+  setDefaultYoutube(userId: string, id: string): Promise<boolean>;
+  /** Deletes one channel connection and returns its encrypted token (to revoke at Google), or null when not found. */
+  removeYoutubeConnection(userId: string, id: string): Promise<string | null>;
+  getYoutubeTokensEnc(userId: string): Promise<string[]>;
   deleteConnection(userId: string): Promise<void>;
   revokeOAuthTokens(userId: string, now: Date): Promise<number>;
   /**
@@ -54,6 +83,19 @@ export interface ConnectRepository {
   findPendingGrant(email: string): Promise<{ plan: Plan } | null>;
   markGrantApplied(email: string, now: Date): Promise<void>;
   audit(e: { actor: string; action: string; target?: string; meta?: Record<string, unknown> }): Promise<void>;
+}
+
+const youtubeCols = {
+  id: youtubeConnections.id,
+  channelId: youtubeConnections.channelId,
+  channelTitle: youtubeConnections.channelTitle,
+  googleEmail: youtubeConnections.googleEmail,
+  status: youtubeConnections.status,
+  isDefault: youtubeConnections.isDefault,
+};
+
+async function listYoutube(userId: string): Promise<YoutubeConnectionView[]> {
+  return db().select(youtubeCols).from(youtubeConnections).where(eq(youtubeConnections.userId, userId)).orderBy(youtubeConnections.connectedAt);
 }
 
 export function drizzleConnectRepository(): ConnectRepository {
@@ -106,6 +148,7 @@ export function drizzleConnectRepository(): ConnectRepository {
         googleEmail: c?.googleEmail ?? null,
         connectionStatus: c?.status ?? null,
         scopes: c?.scopes ?? [],
+        youtube: await listYoutube(userId),
       };
     },
     async getConnectionTokenEnc(userId) {
@@ -116,8 +159,65 @@ export function drizzleConnectRepository(): ConnectRepository {
         .limit(1);
       return c?.t ?? null;
     },
+    async upsertYoutubeConnection(i) {
+      const [hasDefault] = await db()
+        .select({ id: youtubeConnections.id })
+        .from(youtubeConnections)
+        .where(and(eq(youtubeConnections.userId, i.userId), eq(youtubeConnections.isDefault, true)))
+        .limit(1);
+      const values = {
+        userId: i.userId,
+        channelId: i.channelId,
+        channelTitle: i.channelTitle,
+        googleEmail: i.googleEmail,
+        refreshTokenEnc: i.refreshTokenEnc,
+        encKeyVersion: i.encKeyVersion,
+        scopes: i.scopes,
+        status: "active" as const,
+        connectedAt: i.now,
+        lastRefreshAt: null,
+      };
+      await db()
+        .insert(youtubeConnections)
+        .values({ ...values, isDefault: !hasDefault })
+        .onConflictDoUpdate({ target: [youtubeConnections.userId, youtubeConnections.channelId], set: values });
+    },
+    listYoutubeConnections: listYoutube,
+    async setDefaultYoutube(userId, id) {
+      const [row] = await db()
+        .select({ id: youtubeConnections.id })
+        .from(youtubeConnections)
+        .where(and(eq(youtubeConnections.userId, userId), eq(youtubeConnections.id, id)))
+        .limit(1);
+      if (!row) return false;
+      await db().update(youtubeConnections).set({ isDefault: false }).where(eq(youtubeConnections.userId, userId));
+      await db().update(youtubeConnections).set({ isDefault: true }).where(eq(youtubeConnections.id, id));
+      return true;
+    },
+    async removeYoutubeConnection(userId, id) {
+      const [row] = await db()
+        .delete(youtubeConnections)
+        .where(and(eq(youtubeConnections.userId, userId), eq(youtubeConnections.id, id)))
+        .returning({ t: youtubeConnections.refreshTokenEnc, wasDefault: youtubeConnections.isDefault });
+      if (!row) return null;
+      if (row.wasDefault) {
+        const [next] = await db()
+          .select({ id: youtubeConnections.id })
+          .from(youtubeConnections)
+          .where(eq(youtubeConnections.userId, userId))
+          .orderBy(youtubeConnections.connectedAt)
+          .limit(1);
+        if (next) await db().update(youtubeConnections).set({ isDefault: true }).where(eq(youtubeConnections.id, next.id));
+      }
+      return row.t;
+    },
+    async getYoutubeTokensEnc(userId) {
+      const rows = await db().select({ t: youtubeConnections.refreshTokenEnc }).from(youtubeConnections).where(eq(youtubeConnections.userId, userId));
+      return rows.map((r) => r.t);
+    },
     async deleteConnection(userId) {
       await db().delete(googleConnections).where(eq(googleConnections.userId, userId));
+      await db().delete(youtubeConnections).where(eq(youtubeConnections.userId, userId));
     },
     async revokeOAuthTokens(userId, now) {
       const rows = await db()
