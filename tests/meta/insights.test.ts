@@ -57,6 +57,7 @@ describe("Facebook Page insights", () => {
 
   it("rejects metrics Meta removed, reversed dates and ranges over 90 days before any call", () => {
     expect(fbPageInsightsInput.safeParse({ metrics: ["page_impressions_unique"] }).success).toBe(false);
+    expect(fbPageInsightsInput.safeParse({ metrics: ["page_fans"] }).success).toBe(false);
     expect(fbPageInsightsInput.safeParse({ startDate: "2026-02-01", endDate: "2026-01-01" }).success).toBe(false);
     expect(fbPageInsightsInput.safeParse({ startDate: "2026-01-01", endDate: "2026-06-01" }).success).toBe(false);
     expect(fbPageInsightsInput.safeParse({ startDate: "2026-01-01", endDate: "2026-03-31" }).success).toBe(true);

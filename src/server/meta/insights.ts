@@ -43,7 +43,7 @@ const instagramIdSchema = z
   .regex(/^\d{5,25}$/, "Use an Instagram id from meta_list_accounts")
   .describe("Which connected Instagram account (from meta_list_accounts). Omit when only one is connected");
 
-/** Page Insights metrics that still exist after Meta's June 2026 cleanup (impressions/reach "_unique" variants were removed). */
+/** Page Insights metrics confirmed valid against live Meta (Graph v27.0) in Dec 2026. Meta's docs also list page_fans and page_fan_adds_unique, but the live API rejects them; the old impressions/reach "_unique" variants were removed in June 2026. */
 export const FB_PAGE_METRICS = [
   "page_media_view",
   "page_total_media_view_unique",
@@ -51,8 +51,6 @@ export const FB_PAGE_METRICS = [
   "page_post_engagements",
   "page_daily_follows_unique",
   "page_daily_unfollows_unique",
-  "page_fans",
-  "page_fan_adds_unique",
 ] as const;
 
 export const IG_ACCOUNT_METRICS = [
@@ -76,7 +74,7 @@ export const fbPageInsightsInput = dateRange
     metrics: z
       .array(z.enum(FB_PAGE_METRICS))
       .min(1)
-      .max(8)
+      .max(6)
       .default(["page_media_view", "page_total_media_view_unique", "page_post_engagements"])
       .describe("page_media_view = views of Page content; page_total_media_view_unique = unique viewers (reach)"),
     period: z.enum(["day", "week", "days_28"]).default("day").describe("Aggregation window of each data point"),
