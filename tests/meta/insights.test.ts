@@ -74,7 +74,7 @@ describe("recent Facebook posts", () => {
 
   it("returns counts, truncates long messages, and fetches insights per post", async () => {
     const { get, calls } = recorder((path) =>
-      path.endsWith("/posts") ? posts : { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_clicks", values: [{ value: 4 }] }] },
+      path.endsWith("/published_posts") ? posts : { data: [{ name: "post_media_view", values: [{ value: 40 }] }, { name: "post_clicks", values: [{ value: 4 }] }] },
     );
     const out = await fbRecentPosts(get, page, { limit: 2 }, opts);
     expect(out.returned).toBe(2);
@@ -87,7 +87,7 @@ describe("recent Facebook posts", () => {
 
   it("one post without insights does not fail the call", async () => {
     const { get } = recorder((path) =>
-      path.endsWith("/posts") ? posts : path.startsWith("111111_2") ? new ToolError("invalid_input", "no insights for this post") : { data: [{ name: "post_media_view", values: [{ value: 1 }] }] },
+      path.endsWith("/published_posts") ? posts : path.startsWith("111111_2") ? new ToolError("invalid_input", "no insights for this post") : { data: [{ name: "post_media_view", values: [{ value: 1 }] }] },
     );
     const out = await fbRecentPosts(get, page, {}, opts);
     expect(out.posts[0].insights).toEqual({ post_media_view: 1 });
@@ -95,8 +95,33 @@ describe("recent Facebook posts", () => {
     expect(out.posts[1].insightsNote).toContain("no insights");
   });
 
+  it("reads the published_posts edge, not /posts (which needs a permission we never request)", async () => {
+    const { get, calls } = recorder((path) => (path.endsWith("/published_posts") ? posts : { data: [] }));
+    await fbRecentPosts(get, page, {}, opts);
+    expect(calls[0].path).toBe("111111/published_posts");
+    expect(calls.some((c) => c.path.endsWith("/posts"))).toBe(false);
+  });
+
+  it("falls back to basic fields with a note when Meta refuses reaction and comment counts", async () => {
+    const { get, calls } = recorder((path, params) =>
+      path.endsWith("/published_posts")
+        ? params.fields.includes("reactions") ? new ToolError("permission_denied", "needs more access") : { data: [{ id: "111111_1", message: "hi", shares: { count: 1 } }] }
+        : { data: [] },
+    );
+    const out = await fbRecentPosts(get, page, {}, opts);
+    expect(calls.filter((c) => c.path.endsWith("/published_posts"))).toHaveLength(2);
+    expect(out.note).toContain("not available");
+    expect(out.posts[0]).toMatchObject({ id: "111111_1", shares: 1 });
+    expect(out.posts[0]).not.toHaveProperty("reactions");
+  });
+
+  it("other Meta errors are not swallowed by the fallback", async () => {
+    const { get } = recorder(() => new ToolError("rate_limited", "slow down"));
+    await expect(fbRecentPosts(get, page, {}, opts)).rejects.toMatchObject({ code: "rate_limited" });
+  });
+
   it("limit is capped by the plan row limit", async () => {
-    const { get, calls } = recorder((path) => (path.endsWith("/posts") ? { data: [] } : { data: [] }));
+    const { get, calls } = recorder((path) => (path.endsWith("/published_posts") ? { data: [] } : { data: [] }));
     await fbRecentPosts(get, page, { limit: 25 }, { ...opts, maxRows: 5 });
     expect(calls[0].params.limit).toBe("5");
   });

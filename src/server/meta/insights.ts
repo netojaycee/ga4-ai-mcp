@@ -203,15 +203,24 @@ const insightMap = (raw: unknown): Record<string, unknown> => {
   return out;
 };
 
+const POST_FIELDS_BASIC = "id,created_time,message,permalink_url,status_type,shares";
+const POST_FIELDS_FULL = `${POST_FIELDS_BASIC},reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)`;
+
 export async function fbRecentPosts(get: GraphGetFn, page: MetaPage, input: FbRecentPostsInput, opts: CallOptions) {
   const args = fbRecentPostsInput.parse(input);
   const limit = Math.min(args.limit, opts.maxRows);
-  const body = postsBody.parse(
-    await get(page.pageToken, `${page.pageId}/posts`, {
-      fields: "id,created_time,message,permalink_url,status_type,shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)",
-      limit: String(limit),
-    }),
-  );
+  // published_posts needs only Page-reading access; the older /posts edge demands pages_read_user_content, which we never request.
+  const fetchPosts = async (fields: string) =>
+    postsBody.parse(await get(page.pageToken, `${page.pageId}/published_posts`, { fields, limit: String(limit) }));
+  let body: z.infer<typeof postsBody>;
+  let countsNote: string | undefined;
+  try {
+    body = await fetchPosts(POST_FIELDS_FULL);
+  } catch (e) {
+    if (!isToolError(e) || e.code !== "permission_denied") throw e;
+    body = await fetchPosts(POST_FIELDS_BASIC);
+    countsNote = "Reaction and comment counts are not available for this Page with the permissions granted, so they are omitted.";
+  }
   const posts = body.data.slice(0, limit);
   const insights = await withEachInsight(posts, async (p) =>
     insightMap(await get(page.pageToken, `${encodeURIComponent(p.id)}/insights`, { metric: "post_media_view,post_clicks" })),
@@ -219,6 +228,7 @@ export async function fbRecentPosts(get: GraphGetFn, page: MetaPage, input: FbRe
   return {
     pageId: page.pageId,
     returned: posts.length,
+    ...(countsNote ? { note: countsNote } : {}),
     posts: posts.map((p, i) => {
       const ins = insights[i];
       return {
@@ -227,8 +237,7 @@ export async function fbRecentPosts(get: GraphGetFn, page: MetaPage, input: FbRe
         type: p.status_type ?? null,
         message: trunc(p.message, 280),
         permalink: p.permalink_url ?? null,
-        reactions: p.reactions?.summary?.total_count ?? 0,
-        comments: p.comments?.summary?.total_count ?? 0,
+        ...(countsNote ? {} : { reactions: p.reactions?.summary?.total_count ?? 0, comments: p.comments?.summary?.total_count ?? 0 }),
         shares: p.shares?.count ?? 0,
         insights: "error" in ins ? undefined : ins,
         insightsNote: "error" in ins ? ins.error : undefined,
