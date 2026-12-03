@@ -145,6 +145,36 @@ describe("Instagram account insights", () => {
     expect(out.followerCountDaily).toEqual([{ endTime: "2026-12-01T08:00:00+0000", value: 3 }]);
   });
 
+  it("passes a breakdown to Meta and returns each split, in plain rows", async () => {
+    const { get, calls } = recorder(() => ({
+      data: [
+        {
+          name: "views",
+          total_value: {
+            value: 1000,
+            breakdowns: [{ dimension_keys: ["media_product_type"], results: [{ dimension_values: ["REELS"], value: 700 }, { dimension_values: ["FEED"], value: 300 }] }],
+          },
+        },
+      ],
+    }));
+    const out = await igAccountInsights(get, page, ig, { metrics: ["views"], breakdown: "media_product_type" }, opts);
+    expect(calls[0].params.breakdown).toBe("media_product_type");
+    expect(out.totals[0]).toEqual({
+      name: "views",
+      value: 1000,
+      breakdown: [{ dimension: "REELS", value: 700 }, { dimension: "FEED", value: 300 }],
+    });
+  });
+
+  it("sends no breakdown unless asked, and never to the follower_count series", async () => {
+    const { get, calls } = recorder((_p, params) => (params.metric === "follower_count" ? { data: [{ name: "follower_count", values: [] }] } : { data: [{ name: "reach", total_value: { value: 1 } }] }));
+    await igAccountInsights(get, page, ig, { metrics: ["reach"] }, opts);
+    expect(calls[0].params.breakdown).toBeUndefined();
+    await igAccountInsights(get, page, ig, { metrics: ["reach", "follower_count"], breakdown: "follow_type" }, opts);
+    expect(calls.at(-1)!.params.breakdown).toBeUndefined();
+    expect(igAccountInsightsInput.safeParse({ breakdown: "country" }).success).toBe(false);
+  });
+
   it("makes no total call when only follower_count is requested", async () => {
     const { get, calls } = recorder(() => ({ data: [{ name: "follower_count", values: [] }] }));
     await igAccountInsights(get, page, ig, { metrics: ["follower_count"] }, opts);

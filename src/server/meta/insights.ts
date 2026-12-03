@@ -98,6 +98,12 @@ export const igAccountInsightsInput = dateRange
       .max(10)
       .default(["reach", "views", "accounts_engaged", "total_interactions"])
       .describe("follower_count returns a daily series; every other metric returns one total for the range"),
+    breakdown: z
+      .enum(["media_product_type", "follow_type"])
+      .optional()
+      .describe(
+        "Split each total: media_product_type = by content type (FEED, REELS, STORY...), follow_type = followers vs non-followers. Works for views, reach, likes, comments, shares, saves and total_interactions; not for follower_count",
+      ),
   })
   .refine(ordered, orderedMsg)
   .refine(within(30), withinMsg(30));
@@ -252,12 +258,26 @@ export async function igAccountInsights(get: GraphGetFn, page: MetaPage, ig: Met
   const totalsWanted = args.metrics.filter((m) => m !== "follower_count");
   const wantsFollowers = args.metrics.includes("follower_count");
 
-  const totals: { name: string; value: unknown }[] = [];
+  const totals: { name: string; value: unknown; breakdown?: { dimension: string; value: unknown }[] }[] = [];
   if (totalsWanted.length > 0) {
     const body = insightsList.parse(
-      await get(page.pageToken, `${ig.id}/insights`, { metric: totalsWanted.join(","), metric_type: "total_value", period: "day", ...sinceUntil(range) }),
+      await get(page.pageToken, `${ig.id}/insights`, {
+        metric: totalsWanted.join(","),
+        metric_type: "total_value",
+        period: "day",
+        ...(args.breakdown ? { breakdown: args.breakdown } : {}),
+        ...sinceUntil(range),
+      }),
     );
-    for (const m of body.data) totals.push({ name: m.name, value: m.total_value?.value ?? m.values[0]?.value ?? null });
+    for (const m of body.data) {
+      const entry: (typeof totals)[number] = { name: m.name, value: m.total_value?.value ?? m.values[0]?.value ?? null };
+      if (args.breakdown) {
+        const parsed = breakdownResults.safeParse(m);
+        const results = parsed.success ? (parsed.data.total_value.breakdowns[0]?.results ?? []) : [];
+        entry.breakdown = results.slice(0, opts.maxRows).map((r) => ({ dimension: r.dimension_values.join(" / "), value: r.value }));
+      }
+      totals.push(entry);
+    }
   }
   let followerSeries: { endTime: string | null; value: unknown }[] | undefined;
   if (wantsFollowers) {
@@ -273,6 +293,18 @@ export async function igAccountInsights(get: GraphGetFn, page: MetaPage, ig: Met
     ...(followerSeries ? { followerCountDaily: followerSeries } : {}),
   };
 }
+
+const breakdownResults = z
+  .object({
+    total_value: z
+      .object({
+        breakdowns: z
+          .array(z.object({ results: z.array(z.object({ dimension_values: z.array(z.string()), value: z.unknown() }).loose()).default([]) }).loose())
+          .default([]),
+      })
+      .loose(),
+  })
+  .loose();
 
 const mediaBody = z
   .object({

@@ -55,7 +55,7 @@ export const igAccountInsights = defineTool({
   name: "ig_account_insights",
   title: "Instagram account insights",
   description:
-    "Instagram professional account insights for a date range of up to 30 days (default: the last 28): totals for reach, views, accounts_engaged, total_interactions, likes, comments, shares, saves, profile_views, and a daily follower_count series. Some metrics need 100 or more followers. For individual posts use ig_recent_media.",
+    "Instagram professional account insights for a date range of up to 30 days (default: the last 28): totals for reach, views, accounts_engaged, total_interactions, likes, comments, shares, saves, profile_views, and a daily follower_count series. Instagram now calls impressions "views". Set breakdown=media_product_type to split a total by content type (REELS = video, FEED, STORY) or follow_type for followers vs non-followers. Some metrics need 100 or more followers. For individual posts use ig_recent_media.",
   inputSchema: meta.igAccountInsightsInput.shape,
   async handler(args, { user, limits }) {
     const d = defaultMetaAuthDeps();
