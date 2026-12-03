@@ -1,6 +1,6 @@
 import { eq, isNull, and, or } from "drizzle-orm";
 import { db } from "@/server/db/client";
-import { auditLog, deletedAccounts, googleConnections, oauthTokens, planGrants, users, youtubeConnections } from "@/server/db/schema";
+import { auditLog, deletedAccounts, googleConnections, metaConnections, oauthTokens, planGrants, users, youtubeConnections } from "@/server/db/schema";
 import type { Plan } from "@/config/plans";
 
 export interface UpsertUserInput {
@@ -42,6 +42,25 @@ export interface YoutubeConnectionView {
   isDefault: boolean;
 }
 
+export interface UpsertMetaInput {
+  userId: string;
+  metaUserId: string;
+  metaName: string | null;
+  tokenEnc: string;
+  encKeyVersion: number;
+  scopes: string[];
+  expiresAt: Date | null;
+  now: Date;
+}
+
+export interface MetaConnectionView {
+  id: string;
+  metaUserId: string;
+  metaName: string | null;
+  status: "active" | "reauth_required";
+  expiresAt: Date | null;
+}
+
 export interface AccountView {
   userId: string;
   email: string;
@@ -52,6 +71,7 @@ export interface AccountView {
   /** Scopes granted on the Google connection (empty when not connected). */
   scopes: string[];
   youtube: YoutubeConnectionView[];
+  meta: MetaConnectionView[];
 }
 
 export interface ConnectRepository {
@@ -67,6 +87,12 @@ export interface ConnectRepository {
   /** Deletes one channel connection and returns its encrypted token (to revoke at Google), or null when not found. */
   removeYoutubeConnection(userId: string, id: string): Promise<string | null>;
   getYoutubeTokensEnc(userId: string): Promise<string[]>;
+  /** Adds or refreshes one Facebook login (a user can hold several). */
+  upsertMetaConnection(i: UpsertMetaInput): Promise<void>;
+  listMetaConnections(userId: string): Promise<MetaConnectionView[]>;
+  /** Deletes one Facebook login and returns its encrypted token and Meta user id (to revoke at Meta), or null when not found. */
+  removeMetaConnection(userId: string, id: string): Promise<{ tokenEnc: string; metaUserId: string } | null>;
+  getMetaTokensEnc(userId: string): Promise<{ tokenEnc: string; metaUserId: string }[]>;
   deleteConnection(userId: string): Promise<void>;
   revokeOAuthTokens(userId: string, now: Date): Promise<number>;
   /**
@@ -96,6 +122,20 @@ const youtubeCols = {
 
 async function listYoutube(userId: string): Promise<YoutubeConnectionView[]> {
   return db().select(youtubeCols).from(youtubeConnections).where(eq(youtubeConnections.userId, userId)).orderBy(youtubeConnections.connectedAt);
+}
+
+async function listMeta(userId: string): Promise<MetaConnectionView[]> {
+  return db()
+    .select({
+      id: metaConnections.id,
+      metaUserId: metaConnections.metaUserId,
+      metaName: metaConnections.metaName,
+      status: metaConnections.status,
+      expiresAt: metaConnections.expiresAt,
+    })
+    .from(metaConnections)
+    .where(eq(metaConnections.userId, userId))
+    .orderBy(metaConnections.connectedAt);
 }
 
 export function drizzleConnectRepository(): ConnectRepository {
@@ -149,6 +189,7 @@ export function drizzleConnectRepository(): ConnectRepository {
         connectionStatus: c?.status ?? null,
         scopes: c?.scopes ?? [],
         youtube: await listYoutube(userId),
+        meta: await listMeta(userId),
       };
     },
     async getConnectionTokenEnc(userId) {
@@ -215,9 +256,42 @@ export function drizzleConnectRepository(): ConnectRepository {
       const rows = await db().select({ t: youtubeConnections.refreshTokenEnc }).from(youtubeConnections).where(eq(youtubeConnections.userId, userId));
       return rows.map((r) => r.t);
     },
+    async upsertMetaConnection(i) {
+      const values = {
+        userId: i.userId,
+        metaUserId: i.metaUserId,
+        metaName: i.metaName,
+        tokenEnc: i.tokenEnc,
+        encKeyVersion: i.encKeyVersion,
+        scopes: i.scopes,
+        status: "active" as const,
+        expiresAt: i.expiresAt,
+        connectedAt: i.now,
+        lastExtendedAt: null,
+      };
+      await db()
+        .insert(metaConnections)
+        .values(values)
+        .onConflictDoUpdate({ target: [metaConnections.userId, metaConnections.metaUserId], set: values });
+    },
+    listMetaConnections: listMeta,
+    async removeMetaConnection(userId, id) {
+      const [row] = await db()
+        .delete(metaConnections)
+        .where(and(eq(metaConnections.userId, userId), eq(metaConnections.id, id)))
+        .returning({ tokenEnc: metaConnections.tokenEnc, metaUserId: metaConnections.metaUserId });
+      return row ?? null;
+    },
+    async getMetaTokensEnc(userId) {
+      return db()
+        .select({ tokenEnc: metaConnections.tokenEnc, metaUserId: metaConnections.metaUserId })
+        .from(metaConnections)
+        .where(eq(metaConnections.userId, userId));
+    },
     async deleteConnection(userId) {
       await db().delete(googleConnections).where(eq(googleConnections.userId, userId));
       await db().delete(youtubeConnections).where(eq(youtubeConnections.userId, userId));
+      await db().delete(metaConnections).where(eq(metaConnections.userId, userId));
     },
     async revokeOAuthTokens(userId, now) {
       const rows = await db()

@@ -78,6 +78,31 @@ export const youtubeConnections = pgTable(
   (t) => [uniqueIndex("youtube_connections_user_channel_uq").on(t.userId, t.channelId), index("youtube_connections_user_idx").on(t.userId)],
 );
 
+/**
+ * One Facebook login a user connected (Pages and linked Instagram accounts are discovered live, never stored).
+ * Meta has no refresh tokens: this is a long-lived user token that must be re-extended before `expiresAt`.
+ */
+export const metaConnections = pgTable(
+  "meta_connections",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    metaUserId: text("meta_user_id").notNull(),
+    metaName: text("meta_name"),
+    /** AES-256-GCM payload from server/security/crypto.ts. Never the raw token. */
+    tokenEnc: text("token_enc").notNull(),
+    encKeyVersion: integer("enc_key_version").notNull(),
+    scopes: text("scopes").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", { enum: ["active", "reauth_required"] }).notNull().default("active"),
+    expiresAt: ts("expires_at"),
+    connectedAt: ts("connected_at").notNull().defaultNow(),
+    lastExtendedAt: ts("last_extended_at"),
+  },
+  (t) => [uniqueIndex("meta_connections_user_meta_uq").on(t.userId, t.metaUserId), index("meta_connections_user_idx").on(t.userId)],
+);
+
 export const oauthClients = pgTable("oauth_clients", {
   clientId: text("client_id").primaryKey(),
   clientName: text("client_name"),

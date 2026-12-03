@@ -4,7 +4,7 @@ import { authenticateMcp } from "@/server/mcp/auth";
 import { UNTRUSTED_DATA_NOTE, asOutput } from "@/server/mcp/tools/google";
 
 describe("tool registry", () => {
-  it("registers account + 8 Google + 3 YouTube tools with unique snake_case names", () => {
+  it("registers account + 8 Google + 3 YouTube + 5 Meta tools with unique snake_case names", () => {
     const names = TOOLS.map((t) => t.name);
     expect(names).toEqual([
       "account_status",
@@ -19,6 +19,11 @@ describe("tool registry", () => {
       "yt_list_channels",
       "yt_analytics_report",
       "yt_top_videos",
+      "meta_list_accounts",
+      "fb_page_insights",
+      "fb_recent_posts",
+      "ig_account_insights",
+      "ig_recent_media",
     ]);
     expect(new Set(names).size).toBe(names.length);
     for (const t of TOOLS) {

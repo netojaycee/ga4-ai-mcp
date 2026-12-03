@@ -1,11 +1,14 @@
 import { clearSessionCookie, getSessionUserFromCookieHeader, verifyCsrf, type SessionDeps } from "@/server/auth/session";
 import { sha256Hex } from "@/server/security/hash";
 import { htmlPage, redirect } from "./html";
+import type { MetaClient } from "@/server/meta/graph";
 import type { GoogleClient } from "./google";
 import type { ConnectRepository } from "./repository";
 
 export interface AccountDeps {
   google: GoogleClient;
+  /** Facebook/Instagram client, or null/absent when Meta is not configured. Used only to revoke tokens. */
+  meta?: MetaClient | null;
   repo: ConnectRepository;
   baseUrl: string;
   sessionSecret: string;
@@ -17,7 +20,7 @@ export interface AccountDeps {
 
 /** Revokes at Google (best effort), deletes the encrypted token and revokes our own tokens. */
 export async function disconnectUser(
-  d: Pick<AccountDeps, "google" | "repo" | "decrypt" | "now">,
+  d: Pick<AccountDeps, "google" | "meta" | "repo" | "decrypt" | "now">,
   userId: string,
   action: "account.disconnect" | "account.delete" | "admin.user.google_disconnected",
   actor = `user:${userId}`,
@@ -36,14 +39,23 @@ export async function disconnectUser(
     googleRevokedAll.push(false);
   }
   googleRevoked = googleRevokedAll.every(Boolean);
+  let metaRevoked = true;
+  try {
+    for (const m of await d.repo.getMetaTokensEnc(userId)) {
+      const ok = d.meta ? await d.meta.revoke(d.decrypt(m.tokenEnc), m.metaUserId) : false;
+      metaRevoked = metaRevoked && ok;
+    }
+  } catch {
+    metaRevoked = false;
+  }
   await d.repo.deleteConnection(userId);
   const revokedTokens = await d.repo.revokeOAuthTokens(userId, new Date(d.now()));
-  await d.repo.audit({ actor, action, target: userId, meta: { googleRevoked, revokedTokens } });
-  return { googleRevoked, revokedTokens };
+  await d.repo.audit({ actor, action, target: userId, meta: { googleRevoked, metaRevoked, revokedTokens } });
+  return { googleRevoked, metaRevoked, revokedTokens };
 }
 
 /** Everything in disconnectUser, then deletes the user row (cascades) and clears the session. */
-export async function deleteUserData(d: Pick<AccountDeps, "google" | "repo" | "decrypt" | "now">, userId: string) {
+export async function deleteUserData(d: Pick<AccountDeps, "google" | "meta" | "repo" | "decrypt" | "now">, userId: string) {
   // Remember plan state first, so deleting and signing in again cannot reset a trial or lift a suspension.
   const facts = await d.repo.getDeletionFacts(userId);
   if (facts) {
@@ -58,7 +70,7 @@ export async function deleteUserData(d: Pick<AccountDeps, "google" | "repo" | "d
   await d.repo.deleteUser(userId);
 }
 
-function originOk(req: Request, baseUrl: string): boolean {
+export function originOk(req: Request, baseUrl: string): boolean {
   const origin = req.headers.get("origin");
   return origin === null || origin === new URL(baseUrl).origin;
 }

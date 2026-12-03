@@ -44,10 +44,18 @@ const schema = z
     CRON_SECRET: z.string().min(16).optional(),
     BRAND_NAME: z.string().min(1).default("Insights Connector"),
     TRIAL_DAYS: z.coerce.number().int().min(0).max(365).default(14),
+    /** Meta (Facebook + Instagram) is off until all three are set. */
+    META_APP_ID: z.string().regex(/^\d+$/, "must be the numeric Meta app id").optional(),
+    META_APP_SECRET: z.string().min(16).optional(),
+    META_LOGIN_CONFIG_ID: z.string().regex(/^\d+$/, "must be the numeric Facebook Login for Business configuration id").optional(),
   })
   .refine((e) => e.TOKEN_ENC_CURRENT in e.TOKEN_ENC_KEYS, {
     path: ["TOKEN_ENC_CURRENT"],
     message: "does not match any version in TOKEN_ENC_KEYS",
+  })
+  .refine((e) => [e.META_APP_ID, e.META_APP_SECRET, e.META_LOGIN_CONFIG_ID].filter(Boolean).length % 3 === 0, {
+    path: ["META_APP_ID"],
+    message: "META_APP_ID, META_APP_SECRET and META_LOGIN_CONFIG_ID must be set together",
   });
 
 export type Env = z.infer<typeof schema>;

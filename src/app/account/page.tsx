@@ -6,6 +6,7 @@ import { csrfTokenFor, getSessionUserFromCookieHeader } from "@/server/auth/sess
 import { connectStartPath } from "@/server/auth/session";
 import { GOOGLE_SCOPE_YOUTUBE, GOOGLE_SCOPE_YOUTUBE_ANALYTICS } from "@/server/connect/google";
 import { drizzleConnectRepository } from "@/server/connect/repository";
+import { metaConfigured } from "@/server/meta/config";
 import { SiteShell } from "../_components/site-shell";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,8 @@ const MESSAGES: Record<string, string> = {
   youtube_added: "YouTube channel added.",
   youtube_default: "Default YouTube channel updated.",
   youtube_removed: "YouTube channel removed and access revoked at Google.",
+  meta_added: "Facebook and Instagram connected.",
+  meta_removed: "Facebook login removed and access revoked at Meta.",
   deleted: "Your data was deleted and you have been signed out.",
   signedout: "You have been signed out of this browser.",
 };
@@ -74,6 +77,8 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
   const csrf = csrfTokenFor(cookie, env().SESSION_SECRET) ?? "";
   const connected = account.connectionStatus === "active";
   const channels = account.youtube;
+  const logins = account.meta;
+  const metaOn = metaConfigured();
   const youtubeLegacy = account.scopes.includes(GOOGLE_SCOPE_YOUTUBE) && account.scopes.includes(GOOGLE_SCOPE_YOUTUBE_ANALYTICS);
   const planBadge = <span className="badge badge-accent">{account.plan}</span>;
 
@@ -153,6 +158,43 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
                       <button type="submit" className="btn btn-danger">Remove</button>
                     </form>
                   </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {metaOn && (
+          <section aria-labelledby="meta-h" className="card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 id="meta-h" className="text-lg font-semibold">
+                  Facebook and Instagram
+                </h2>
+                <p className="mt-1 text-sm text-muted">
+                  Read-only insights for the Pages you manage and the Instagram professional accounts linked to them. You choose what to share on Facebook&rsquo;s screen.
+                </p>
+              </div>
+              <a href="/api/connect/meta/start" className="btn btn-primary">
+                {logins.length ? "Add another Facebook login" : "Connect Facebook and Instagram"}
+              </a>
+            </div>
+            <ul className="divide-y divide-line">
+              {logins.map((m) => (
+                <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{m.metaName ?? "Facebook login"}</span>
+                      {m.status !== "active" && <span className="badge">Needs reconnect</span>}
+                    </div>
+                    <p className="mt-1 text-sm text-muted">Access expires {fmt(m.expiresAt)}. Reconnect to extend it.</p>
+                  </div>
+                  <form method="post" action="/api/connect/meta/manage">
+                    <input type="hidden" name="csrf" value={csrf} />
+                    <input type="hidden" name="op" value="remove" />
+                    <input type="hidden" name="id" value={m.id} />
+                    <button type="submit" className="btn btn-danger">Remove</button>
+                  </form>
                 </li>
               ))}
             </ul>

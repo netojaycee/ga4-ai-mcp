@@ -10,11 +10,11 @@ export default function Privacy() {
   return (
     <SiteShell name={b.name}>
       <h1 className="text-3xl font-bold">Privacy policy</h1>
-      <p className="opacity-70">Last updated: 28 October 2026</p>
+      <p className="opacity-70">Last updated: 3 December 2026</p>
 
       <p>
-        {b.name} lets an AI assistant that you choose read your Google Analytics 4, Google Search Console and (if you choose to connect it) YouTube data on
-        your behalf. This page explains what we collect, why, and how to remove it.
+        {b.name} lets an AI assistant that you choose read your Google Analytics 4, Google Search Console and (if you choose to connect them) YouTube,
+        Facebook Page and Instagram data on your behalf. This page explains what we collect, why, and how to remove it.
       </p>
 
       <h2 className="text-xl font-semibold">What we access from Google</h2>
@@ -30,12 +30,38 @@ export default function Privacy() {
       </ul>
       <p>We never request permission to change, create or delete anything in your Google accounts.</p>
 
+      <h2 className="text-xl font-semibold">What we access from Facebook and Instagram</h2>
+      <p>
+        Only if you click <em>Connect Facebook and Instagram</em>, and only for the Pages and Instagram professional
+        accounts you choose to share on Facebook&rsquo;s own screen, we request these read-only permissions from Meta:
+      </p>
+      <ul className="list-disc space-y-1 pl-6">
+        <li>
+          See the Pages you manage and read their content and insights (<code>pages_show_list</code>,{" "}
+          <code>pages_read_engagement</code>, <code>read_insights</code>).
+        </li>
+        <li>
+          Read the profile, posts and insights of the Instagram professional account linked to a Page (
+          <code>instagram_basic</code>, <code>instagram_manage_insights</code>).
+        </li>
+        <li>Your Facebook name and a unique Facebook user identifier, so we can show which login is connected.</li>
+      </ul>
+      <p>
+        We never request permission to post, comment, message, advertise or change anything on Facebook or Instagram. We
+        do not collect data about people who follow, like or comment on your content beyond the totals and public text
+        returned in the results you ask for.
+      </p>
+
       <h2 className="text-xl font-semibold">What we store</h2>
       <ul className="list-disc space-y-1 pl-6">
         <li>Your email, name and Google account identifier.</li>
         <li>
           A Google refresh token, which lets us fetch data when you ask. It is stored encrypted and is never shown to
           your AI assistant.
+        </li>
+        <li>
+          If you connect Facebook, a long-lived Facebook access token (stored encrypted, never shown to your AI assistant),
+          your Facebook user identifier and name, and the date it expires. We do not store your Pages, posts or insights.
         </li>
         <li>
           Usage records for each request: time, which tool was used, the property or site identifier, whether it
@@ -45,8 +71,8 @@ export default function Privacy() {
         <li>Your plan or trial status, and a short log of administrative actions on your account.</li>
       </ul>
       <p>
-        <strong>We do not store your analytics, Search Console or YouTube data.</strong> It is fetched from Google at the moment
-        you ask a question and passed to the AI assistant you connected. We do not keep a copy.
+        <strong>We do not store your analytics, Search Console, YouTube, Facebook or Instagram data.</strong> It is fetched from
+        Google or Meta at the moment you ask a question and passed to the AI assistant you connected. We do not keep a copy.
       </p>
 
       <h2 className="text-xl font-semibold">How the data is used</h2>
@@ -58,7 +84,10 @@ export default function Privacy() {
         </a>
         , including its Limited Use requirements. If you connect YouTube, you are also agreeing to be bound by the{" "}
         <a className="underline" href="https://www.youtube.com/t/terms">YouTube Terms of Service</a> and the{" "}
-        <a className="underline" href="https://policies.google.com/privacy">Google Privacy Policy</a>.
+        <a className="underline" href="https://policies.google.com/privacy">Google Privacy Policy</a>. Our use of information
+        received from Meta follows the{" "}
+        <a className="underline" href="https://developers.facebook.com/terms/">Meta Platform Terms</a>: we use it only to
+        show it to you, we do not sell it, use it for advertising, or use it to train machine-learning models.
       </p>
 
       <h2 className="text-xl font-semibold">Your AI assistant and other services</h2>
@@ -88,6 +117,12 @@ export default function Privacy() {
         revokes our access with Google, deletes the stored token and ends all assistant sessions. You can also choose{" "}
         <em>Delete my data</em> there to remove your account record. You can revoke access from Google directly at{" "}
         <a className="underline" href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> (this also covers YouTube access).
+        <br />
+        <strong>Facebook and Instagram:</strong> remove a connected Facebook login on your account page; that revokes our
+        access at Meta and deletes the stored token. You can also remove {b.name} yourself in Facebook under Settings,
+        Business Integrations (or Apps and Websites). <em>Delete my data</em> removes every stored Facebook token along with
+        your account. To request deletion of any Facebook or Instagram related data we hold, use <em>Delete my data</em>
+        on your account page or contact us at the address below; requests through your account page take effect immediately.
         Usage records (time, tool, property or site identifier, success, response time, row count) are kept for 90 days and then deleted. A short log of administrative and sign-in events is kept for up to 12 months. When you choose <em>Delete my data</em>, your account, tokens, the log entries about you and any pre-approval for your email are deleted immediately; usage records are detached from you and removed within 90 days. To prevent repeated free trials and lifted suspensions, we keep for 12 months a one-way hash of your Google account identifier together with your plan status (no email or name).
       </p>
 

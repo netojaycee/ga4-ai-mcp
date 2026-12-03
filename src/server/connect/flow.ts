@@ -89,7 +89,7 @@ export async function handleYoutubeStart(req: Request, d: ConnectDeps): Promise<
   return redirect(url, [stateCookie(signPayload(payload, d.sessionSecret), STATE_TTL_SECONDS, d)]);
 }
 
-function sessionUser(req: Request, d: ConnectDeps) {
+export function sessionUser(req: Request, d: Pick<ConnectDeps, "sessionSecret" | "now" | "repo">) {
   return getSessionUserFromCookieHeader(req.headers.get("cookie"), {
     secret: () => d.sessionSecret,
     now: d.now,

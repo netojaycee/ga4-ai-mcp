@@ -1,8 +1,12 @@
 import { createGoogleClient, parseIdToken, REQUIRED_SCOPES, type GoogleClient, type GoogleTokens } from "@/server/connect/google";
 import type { ConnectDeps } from "@/server/connect/flow";
+import type { MetaConnectDeps } from "@/server/connect/meta-flow";
+import { META_REQUIRED_PERMISSIONS, type MetaClient, type MetaTokens } from "@/server/meta/graph";
 import type {
   AccountView,
   ConnectRepository,
+  MetaConnectionView,
+  UpsertMetaInput,
   UpsertConnectionInput,
   UpsertUserInput,
   UpsertYoutubeInput,
@@ -52,7 +56,7 @@ export class FakeRepo implements ConnectRepository {
     const u = this.users.get(userId);
     if (!u) return null;
     const c = this.connections.get(userId);
-    return { userId, email: u.email, plan: u.plan as AccountView["plan"], trialEndsAt: u.trialEndsAt, googleEmail: c?.googleEmail ?? null, connectionStatus: c ? "active" : null, scopes: c?.scopes ?? [], youtube: await this.listYoutubeConnections(userId) };
+    return { userId, email: u.email, plan: u.plan as AccountView["plan"], trialEndsAt: u.trialEndsAt, googleEmail: c?.googleEmail ?? null, connectionStatus: c ? "active" : null, scopes: c?.scopes ?? [], youtube: await this.listYoutubeConnections(userId), meta: await this.listMetaConnections(userId) };
   }
   youtube: (UpsertYoutubeInput & { id: string; isDefault: boolean })[] = [];
   private ytn = 0;
@@ -84,9 +88,29 @@ export class FakeRepo implements ConnectRepository {
   async getConnectionTokenEnc(userId: string) {
     return this.connections.get(userId)?.refreshTokenEnc ?? null;
   }
+  metaRows: (UpsertMetaInput & { id: string })[] = [];
+  private mn = 0;
+  async upsertMetaConnection(i: UpsertMetaInput) {
+    const existing = this.metaRows.find((m) => m.userId === i.userId && m.metaUserId === i.metaUserId);
+    if (existing) return void Object.assign(existing, i);
+    this.metaRows.push({ ...i, id: `00000000-0000-4000-9000-${String(++this.mn).padStart(12, "0")}` });
+  }
+  async listMetaConnections(userId: string): Promise<MetaConnectionView[]> {
+    return this.metaRows.filter((m) => m.userId === userId).map((m) => ({ id: m.id, metaUserId: m.metaUserId, metaName: m.metaName, status: "active", expiresAt: m.expiresAt }));
+  }
+  async removeMetaConnection(userId: string, id: string) {
+    const i = this.metaRows.findIndex((m) => m.userId === userId && m.id === id);
+    if (i < 0) return null;
+    const [gone] = this.metaRows.splice(i, 1);
+    return { tokenEnc: gone.tokenEnc, metaUserId: gone.metaUserId };
+  }
+  async getMetaTokensEnc(userId: string) {
+    return this.metaRows.filter((m) => m.userId === userId).map((m) => ({ tokenEnc: m.tokenEnc, metaUserId: m.metaUserId }));
+  }
   async deleteConnection(userId: string) {
     this.connections.delete(userId);
     this.youtube = this.youtube.filter((y) => y.userId !== userId);
+    this.metaRows = this.metaRows.filter((m) => m.userId !== userId);
   }
   async revokeOAuthTokens(userId: string, now: Date) {
     let n = 0;
@@ -176,4 +200,55 @@ export function cookieFrom(res: Response, name: string): string {
   const c = res.headers.getSetCookie().find((h) => h.startsWith(`${name}=`));
   if (!c) throw new Error(`no ${name} cookie`);
   return c.split(";")[0];
+}
+
+export const META_APP_ID = "1234567890";
+
+/** Records calls and returns canned results. Tokens are visible here on purpose so tests can assert they never leak. */
+export class FakeMeta implements MetaClient {
+  exchanged: { code: string; redirectUri: string }[] = [];
+  extended: string[] = [];
+  revoked: { token: string; metaUserId: string }[] = [];
+  firstToken: MetaTokens = { accessToken: "short-lived-token", expiresInSec: 3600 };
+  longToken: MetaTokens = { accessToken: "long-lived-token", expiresInSec: 5_184_000 };
+  extendFails = false;
+  exchangeFails = false;
+  identity = { id: "fb-user-1", name: "Fay Book" };
+  permissions: string[] = [...META_REQUIRED_PERMISSIONS];
+  authUrl({ redirectUri, state }: { redirectUri: string; state: string }) {
+    return `https://www.facebook.com/v27.0/dialog/oauth?client_id=${META_APP_ID}&config_id=111&state=${state}&redirect_uri=${encodeURIComponent(redirectUri)}`;
+  }
+  async exchangeCode(p: { code: string; redirectUri: string }) {
+    this.exchanged.push(p);
+    if (this.exchangeFails) throw new Error("exchange failed");
+    return this.firstToken;
+  }
+  async extendToken(token: string) {
+    this.extended.push(token);
+    if (this.extendFails) throw new Error("extend failed");
+    return this.longToken;
+  }
+  async me() {
+    return this.identity;
+  }
+  async grantedPermissions() {
+    return this.permissions;
+  }
+  async revoke(token: string, metaUserId: string) {
+    this.revoked.push({ token, metaUserId });
+    return true;
+  }
+}
+
+export function makeMetaDeps(repo = new FakeRepo(), meta: FakeMeta | null = new FakeMeta(), over: Partial<MetaConnectDeps> = {}): MetaConnectDeps {
+  return {
+    meta,
+    repo,
+    baseUrl: BASE,
+    sessionSecret: SECRET,
+    encrypt: (p) => ({ payload: `v1.enc(${p})`, keyVersion: 1 }),
+    now: () => NOW,
+    secure: true,
+    ...over,
+  };
 }
