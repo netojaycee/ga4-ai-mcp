@@ -3,7 +3,8 @@ import { z } from "zod";
 export const GOOGLE_SCOPE_ANALYTICS = "https://www.googleapis.com/auth/analytics.readonly";
 export const GOOGLE_SCOPE_SEARCH_CONSOLE = "https://www.googleapis.com/auth/webmasters.readonly";
 export const REQUIRED_SCOPES = [GOOGLE_SCOPE_ANALYTICS, GOOGLE_SCOPE_SEARCH_CONSOLE] as const;
-export const REQUESTED_SCOPES = ["openid", "email", "profile", ...REQUIRED_SCOPES] as const;
+const IDENTITY_SCOPES = ["openid", "email", "profile"] as const;
+export const REQUESTED_SCOPES = [...IDENTITY_SCOPES, ...REQUIRED_SCOPES] as const;
 
 export const GOOGLE_SCOPE_YOUTUBE = "https://www.googleapis.com/auth/youtube.readonly";
 export const GOOGLE_SCOPE_YOUTUBE_ANALYTICS = "https://www.googleapis.com/auth/yt-analytics.readonly";
@@ -50,6 +51,8 @@ export interface GoogleClient {
     extraScopes?: readonly string[];
     /** Replaces the default scope list (used when adding a YouTube channel: no GA4/Search Console needed). */
     onlyScopes?: readonly string[];
+    /** Identity only: no sensitive scopes (not even previously granted ones) and no offline access. */
+    signInOnly?: boolean;
   }): string;
   exchangeCode(p: { code: string; redirectUri: string; codeVerifier: string }): Promise<GoogleTokens>;
   /** Verifies the ID token (audience, issuer, expiry) and returns the identity. Throws if invalid. */
@@ -117,19 +120,17 @@ export function parseIdToken(idToken: string, clientId: string, nowSeconds: numb
 export function createGoogleClient(cfg: { clientId: string; clientSecret: string; now?: () => number }): GoogleClient {
   const now = cfg.now ?? (() => Date.now());
   return {
-    authUrl({ redirectUri, state, codeChallenge, extraScopes = [], onlyScopes }) {
+    authUrl({ redirectUri, state, codeChallenge, extraScopes = [], onlyScopes, signInOnly }) {
       const u = new URL(AUTH_URL);
       u.search = new URLSearchParams({
         client_id: cfg.clientId,
         redirect_uri: redirectUri,
         response_type: "code",
-        scope: (onlyScopes ?? [...REQUESTED_SCOPES, ...extraScopes]).join(" "),
+        scope: (signInOnly ? IDENTITY_SCOPES : (onlyScopes ?? [...REQUESTED_SCOPES, ...extraScopes])).join(" "),
         state,
         code_challenge: codeChallenge,
         code_challenge_method: "S256",
-        access_type: "offline",
-        prompt: "select_account consent",
-        include_granted_scopes: "true",
+        ...(signInOnly ? { prompt: "select_account" } : { access_type: "offline", prompt: "select_account consent", include_granted_scopes: "true" }),
       }).toString();
       return u.toString();
     },

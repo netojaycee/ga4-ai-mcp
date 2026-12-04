@@ -79,6 +79,59 @@ describe("optional YouTube scopes (incremental consent)", () => {
   });
 });
 
+describe("sign-in only (existing users)", () => {
+  async function registered() {
+    const repo = new FakeRepo();
+    const google = new FakeGoogle();
+    const deps = makeDeps(repo, google);
+    const r = begin(deps);
+    await callback(deps, `code=a&state=${r.state}`, r.cookie);
+    google.tokens = { idToken: google.tokens.idToken, scope: "openid email profile" };
+    return { repo, google, deps };
+  }
+
+  it("asks Google for identity only: no data scopes, no earlier grants, no offline access, even with add=", () => {
+    const p = begin(makeDeps(), "/account", "&mode=signin&add=youtube").loc.searchParams;
+    expect(p.get("scope")).toBe("openid email profile");
+    expect(p.get("prompt")).toBe("select_account");
+    expect(p.has("include_granted_scopes")).toBe(false);
+    expect(p.has("access_type")).toBe(false);
+    expect(p.get("code_challenge_method")).toBe("S256");
+  });
+
+  it("starts a session for a registered user without touching the stored connection or revoking anything", async () => {
+    const { repo, google, deps } = await registered();
+    const before = JSON.stringify([...repo.connections.values()]);
+    const r = begin(deps, "/account", "&mode=signin");
+    const res = await callback(deps, `code=b&state=${r.state}`, r.cookie);
+    expect(res.status).toBe(302);
+    expect(res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))).toBe(true);
+    expect(JSON.stringify([...repo.connections.values()])).toBe(before);
+    expect(repo.users.size).toBe(1);
+    expect(google.revoked).toEqual([]);
+    expect(repo.audits.at(-1)).toMatchObject({ action: "google.signin" });
+  });
+
+  it("refuses an unknown Google account: no user, no session", async () => {
+    const { repo, google, deps } = await registered();
+    google.tokens = { ...google.tokens, idToken: idToken({ sub: "stranger" }) };
+    const r = begin(deps, "/account", "&mode=signin");
+    const res = await callback(deps, `code=b&state=${r.state}`, r.cookie);
+    expect(res.status).toBe(404);
+    expect(repo.users.size).toBe(1);
+    expect(res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`))).toBe(false);
+    expect(await res.text()).toContain("mode=signin");
+  });
+
+  it("still requires a matching state", async () => {
+    const { google, deps } = await registered();
+    const exchanged = google.exchanged.length;
+    const r = begin(deps, "/account", "&mode=signin");
+    expect((await callback(deps, "code=b&state=wrong", r.cookie)).status).toBe(400);
+    expect(google.exchanged).toHaveLength(exchanged);
+  });
+});
+
 describe("handleCallback", () => {
   it("new user: creates user with trial, stores only the encrypted token, sets session, redirects to return_to", async () => {
     const repo = new FakeRepo();

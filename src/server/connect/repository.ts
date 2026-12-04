@@ -76,6 +76,8 @@ export interface AccountView {
 
 export interface ConnectRepository {
   upsertUser(i: UpsertUserInput): Promise<{ id: string; email: string; created: boolean }>;
+  /** Updates and returns an already registered user, or null. Never creates one. */
+  signInExistingUser(i: { googleSub: string; email: string; name: string | null; now: Date }): Promise<{ id: string; email: string } | null>;
   upsertConnection(i: UpsertConnectionInput): Promise<void>;
   getAccount(userId: string): Promise<AccountView | null>;
   getConnectionTokenEnc(userId: string): Promise<string | null>;
@@ -158,6 +160,14 @@ export function drizzleConnectRepository(): ConnectRepository {
         })
         .returning({ id: users.id, email: users.email });
       return { id: row.id, email: row.email, created: !existing };
+    },
+    async signInExistingUser(i) {
+      const [row] = await db()
+        .update(users)
+        .set({ email: i.email, name: i.name, lastSeenAt: i.now })
+        .where(eq(users.googleSub, i.googleSub))
+        .returning({ id: users.id, email: users.email });
+      return row ?? null;
     },
     async upsertConnection(i) {
       const values = {

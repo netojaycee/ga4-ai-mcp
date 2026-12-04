@@ -69,6 +69,12 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
           <a href={connectStartPath("/account")} className="btn btn-primary">
             Connect Google
           </a>
+          <p className="text-sm text-muted">
+            Already registered?{" "}
+            <a href={`${connectStartPath("/account")}&mode=signin`} className="underline">
+              Sign in without sharing data again
+            </a>
+          </p>
         </div>
       </SiteShell>
     );

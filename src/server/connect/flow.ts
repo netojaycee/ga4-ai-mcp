@@ -44,30 +44,36 @@ interface StatePayload {
   returnTo: string;
   /** Optional scope packs this sign-in asked for (e.g. "youtube"). */
   add?: ScopePack[];
-  /** "youtube_channel": attach one more YouTube channel to the signed-in user without touching the session. */
-  mode?: "youtube_channel";
+  /**
+   * "youtube_channel": attach one more YouTube channel to the signed-in user without touching the session.
+   * "signin": only start a session for an already registered user; no data scopes, connections untouched.
+   */
+  mode?: "youtube_channel" | "signin";
   exp: number;
 }
 
 const stateCookie = (value: string, maxAge: number, d: ConnectDeps) =>
   serializeCookie(STATE_COOKIE, value, { maxAgeSeconds: maxAge, path: STATE_COOKIE_PATH, secure: d.secure });
 
-const retryLink = (returnTo: string) =>
-  `<p><a class="btn primary" href="/api/connect/google/start?return_to=${encodeURIComponent(returnTo)}">Try connecting again</a></p>`;
+const retryLink = (returnTo: string, signInOnly = false) =>
+  `<p><a class="btn primary" href="/api/connect/google/start?return_to=${encodeURIComponent(returnTo)}${signInOnly ? "&mode=signin" : ""}">${signInOnly ? "Try signing in again" : "Try connecting again"}</a></p>`;
 
 export function handleStart(req: Request, d: ConnectDeps): Response {
   const q = new URL(req.url).searchParams;
   const returnTo = sanitizeReturnTo(q.get("return_to"));
-  const add = parsePacks(q.getAll("add"));
+  const signInOnly = q.get("mode") === "signin";
+  const add = signInOnly ? [] : parsePacks(q.getAll("add"));
   const state = randomToken(24);
   const verifier = randomToken(48);
   const exp = Math.floor(d.now() / 1000) + STATE_TTL_SECONDS;
-  const cookie = stateCookie(signPayload({ typ: "oauth_state", state, verifier, returnTo, add, exp } satisfies StatePayload, d.sessionSecret), STATE_TTL_SECONDS, d);
+  const payload = { typ: "oauth_state", state, verifier, returnTo, add, ...(signInOnly ? { mode: "signin" as const } : {}), exp } satisfies StatePayload;
+  const cookie = stateCookie(signPayload(payload, d.sessionSecret), STATE_TTL_SECONDS, d);
   const url = d.google.authUrl({
     redirectUri: `${d.baseUrl}${CALLBACK_PATH}`,
     state,
     codeChallenge: pkceS256(verifier),
     extraScopes: packScopes(add),
+    signInOnly,
   });
   return redirect(url, [cookie]);
 }
@@ -101,7 +107,7 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
   const params = new URL(req.url).searchParams;
   const clearState = stateCookie("", 0, d);
   const fail = (title: string, body: string, status = 400, returnTo = "/account") =>
-    htmlPage({ title, status, bodyHtml: body + retryLink(returnTo), setCookies: [clearState] });
+    htmlPage({ title, status, bodyHtml: body + retryLink(returnTo, saved?.mode === "signin"), setCookies: [clearState] });
 
   const verified = verifyPayload<StatePayload>(
     readCookie(req.headers.get("cookie"), STATE_COOKIE),
@@ -112,6 +118,7 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
   const returnTo = saved ? sanitizeReturnTo(saved.returnTo) : "/account";
 
   if (params.get("error") === "access_denied") {
+    if (saved?.mode === "signin") return fail("Sign-in cancelled", "<p>You did not complete the Google sign-in, so nothing changed.</p>", 200, returnTo);
     return fail(
       "Google access was not granted",
       "<p>You chose not to share access, so nothing was connected. We only ever request read-only access to Google Analytics and Search Console, and you can disconnect at any time.</p>",
@@ -151,6 +158,7 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
   }
 
   if (saved.mode === "youtube_channel") return finishYoutubeChannel(req, d, { tokens, identity, returnTo, fail, clearState });
+  if (saved.mode === "signin") return finishSignIn(d, { identity, returnTo, fail, clearState });
 
   const missing = missingScopes(tokens.scope, packScopes(parsePacks(saved.add ?? [])));
   if (missing.length > 0) {
@@ -213,6 +221,33 @@ export async function handleCallback(req: Request, d: ConnectDeps): Promise<Resp
 
   const session = createSessionCookie({ userId: user.id, email: user.email }, { secret: () => d.sessionSecret, now: d.now });
   return redirect(`${d.baseUrl}${returnTo}`, [session, clearState]);
+}
+
+/**
+ * Session for an existing account only. Never creates a user or touches stored connections, and the tokens Google
+ * returns are discarded (revoking them would revoke the whole grant, including the stored refresh token).
+ */
+async function finishSignIn(
+  d: ConnectDeps,
+  c: {
+    identity: { sub: string; email: string; name: string | null };
+    returnTo: string;
+    fail: (title: string, body: string, status?: number, returnTo?: string) => Response;
+    clearState: string;
+  },
+): Promise<Response> {
+  const user = await d.repo.signInExistingUser({ googleSub: c.identity.sub, email: c.identity.email, name: c.identity.name, now: new Date(d.now()) });
+  if (!user) {
+    return c.fail(
+      "No account found",
+      '<p>There is no account here for that Google address yet. Pick the address you used before, or <a href="/account">go to the account page</a> and choose Connect Google to register.</p>',
+      404,
+      c.returnTo,
+    );
+  }
+  await d.repo.audit({ actor: `user:${user.id}`, action: "google.signin", target: user.id });
+  const session = createSessionCookie({ userId: user.id, email: user.email }, { secret: () => d.sessionSecret, now: d.now });
+  return redirect(`${d.baseUrl}${c.returnTo}`, [session, c.clearState]);
 }
 
 async function finishYoutubeChannel(

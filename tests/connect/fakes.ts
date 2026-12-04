@@ -49,6 +49,12 @@ export class FakeRepo implements ConnectRepository {
     this.users.set(id, { id, googleSub: i.googleSub, email: i.email, name: i.name, plan: i.newUser.plan, trialEndsAt: i.newUser.trialEndsAt, lastSeenAt: i.now });
     return { id, email: i.email, created: true };
   }
+  async signInExistingUser(i: { googleSub: string; email: string; name: string | null; now: Date }) {
+    const u = [...this.users.values()].find((x) => x.googleSub === i.googleSub);
+    if (!u) return null;
+    Object.assign(u, { email: i.email, name: i.name, lastSeenAt: i.now });
+    return { id: u.id, email: u.email };
+  }
   async upsertConnection(i: UpsertConnectionInput) {
     this.connections.set(i.userId, i);
   }
